@@ -4,17 +4,17 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<script src="/api_access.js"></script>
+<script src="/api_access.js?v=2"></script>
 <script src="/amount_units.js"></script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>octra_wallet</title>
-<link rel="stylesheet" href="style.css?v=14">
+<link rel="stylesheet" href="style.css?v=15">
 </head>
 <body>
 
 <div id="modal-overlay" style="display:none">
-  <div id="modal-box">
+  <div id="modal-box" role="dialog" aria-modal="true" aria-labelledby="modal-title">
     <div id="modal-title">octra_wallet</div>
     <div id="modal-sub">no wallet found</div>
     <div id="modal-btns">
@@ -61,34 +61,60 @@
       </div>
     </div>
     <div id="modal-pin" style="display:none">
+      <form id="modal-pin-form" data-nosubmit>
+      <input type="text" id="modal-pin-user" autocomplete="username" value="octra-wallet" readonly aria-hidden="true" tabindex="-1" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0">
       <div id="modal-pin-terms" style="white-space:pre-wrap;text-transform:none;overflow-wrap:anywhere"></div>
       <div class="form-row">
-        <label id="modal-pin-label">enter PIN to unlock</label>
-        <input type="password" id="modal-pin-input" maxlength="64" placeholder="••••••••••••" autocomplete="current-password">
+        <label id="modal-pin-label" for="modal-pin-input">enter password to unlock</label>
+        <div class="pwd-wrap">
+          <input type="password" id="modal-pin-input" maxlength="64" placeholder="wallet password" autocomplete="current-password">
+          <button type="button" class="pwd-toggle" data-action="togglePwd" data-arg="modal-pin-input" aria-pressed="false">show</button>
+        </div>
+      </div>
+      <div id="modal-session-unlock" class="session-unlock-row" style="display:none">
+        <label>optional session unlock</label>
+        <div class="session-unlock-picker" role="group" aria-label="session unlock duration">
+          <button type="button" class="session-opt active" data-unlock-min="0" data-action="selectUnlockMinutes" data-arg="0">off</button>
+          <button type="button" class="session-opt" data-unlock-min="5" data-action="selectUnlockMinutes" data-arg="5">5 min</button>
+          <button type="button" class="session-opt" data-unlock-min="15" data-action="selectUnlockMinutes" data-arg="15">15 min</button>
+        </div>
+        <div class="session-note">skips password for local fhe decrypt, rename, and saved tx retry/discard. signing, export, and settings always require password.</div>
       </div>
       <div id="pin-wait" role="status" aria-live="polite"></div>
       <div class="action-row">
-        <button class="action-btn" id="pin-unlock-btn" data-action="modalUnlock">unlock</button>
-        <button class="action-btn" id="pin-back-btn" style="background:#8C9DB6;display:none" data-action="modalBackFromPin">back</button>
+        <button type="submit" class="action-btn" id="pin-unlock-btn">unlock</button>
+        <button type="button" class="action-btn" id="pin-back-btn" style="background:#8C9DB6;display:none" data-action="modalBackFromPin">back</button>
       </div>
-      <a href="#" id="pin-recover-btn" style="display:none" data-action="modalRecover" data-prevent="1">forgot PIN?</a>
+      <a href="#" id="pin-recover-btn" style="display:none" data-action="modalRecover" data-prevent="1">forgot password?</a>
+      </form>
     </div>
     <div id="modal-pin-setup" style="display:none">
-      <form data-nosubmit>
+      <form id="modal-pin-setup-form" data-nosubmit>
       <input type="text" autocomplete="username" value="octra-wallet" readonly aria-hidden="true" tabindex="-1" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0">
-      <div class="form-row">
-        <label>create PIN</label>
-        <input type="password" id="modal-pin-new" maxlength="64" placeholder="••••••••••••" autocomplete="new-password" passwordrules="minlength: 15;">
+      <div id="setup-code-row" class="form-row" style="display:none">
+        <label for="modal-setup-code">setup code (from terminal)</label>
+        <input type="text" id="modal-setup-code" maxlength="32" placeholder="xxxx-xxxx-xxxx-xxxx" autocomplete="off" spellcheck="false">
+        <div class="session-note">enter the Setup code printed when octra_wallet started.</div>
       </div>
       <div class="form-row">
-        <label>confirm PIN</label>
-        <input type="password" id="modal-pin-confirm" maxlength="64" placeholder="••••••••••••" autocomplete="new-password" passwordrules="minlength: 15;">
+        <label for="modal-pin-new">create password (PIN)</label>
+        <div class="pwd-wrap">
+          <input type="password" id="modal-pin-new" maxlength="64" placeholder="min 8 chars (15+ recommended)" autocomplete="new-password" passwordrules="minlength: 15;">
+          <button type="button" class="pwd-toggle" data-action="togglePwd" data-arg="modal-pin-new" aria-pressed="false">show</button>
+        </div>
       </div>
-      <div class="form-row" style="font-size:11px;color:#8C9DB6;line-height:1.4">
-        PIN must be at least 8 characters. 15 or more recommended; your password manager can generate a strong one.
+      <div class="form-row">
+        <label for="modal-pin-confirm">confirm password (PIN)</label>
+        <div class="pwd-wrap">
+          <input type="password" id="modal-pin-confirm" maxlength="64" placeholder="repeat password" autocomplete="new-password" passwordrules="minlength: 15;">
+          <button type="button" class="pwd-toggle" data-action="togglePwd" data-arg="modal-pin-confirm" aria-pressed="false">show</button>
+        </div>
+      </div>
+      <div class="form-row session-note">
+        password must be at least 8 characters. 15 or more recommended; your password manager can generate and autofill it.
       </div>
       <div class="action-row">
-        <button type="button" class="action-btn" data-action="modalFinishSetup">set PIN</button>
+        <button type="submit" class="action-btn">set password</button>
         <button type="button" class="action-btn" style="background:#8C9DB6" data-action="modalBackFromPin">back</button>
       </div>
       </form>
@@ -119,6 +145,7 @@
     <button class="right logout-btn" id="hdr-circles" data-action="navTo" data-arg="circles.html" style="display:none">circles</button>
     <button class="right logout-btn" id="hdr-apps" data-action="switchView" data-arg="apps" style="display:none">apps</button>
     <button class="right logout-btn" id="hdr-dev" data-action="switchView" data-arg="dev" style="display:none">dev tools</button>
+    <button class="right logout-btn" id="hdr-session" data-action="doLockSession" style="display:none" title="click to end unlocked session immediately"></button>
     <button class="right logout-btn" id="hdr-logout" data-action="doLogout" style="display:none">logout</button>
   </div>
 </header>
@@ -529,14 +556,14 @@
     </div>
     <div class="section-title">api key</div>
     <div class="form-area">
-      <p>for local tools and automation, you can use an API key (keep it private), protected operations require a PIN in any case. this key expires after 8 hours. locking or changing wallets invalidates it. switching networks keeps existing keys valid.</p>
+      <p>for local tools and automation, you can use a scoped API key (keep it private). revealing the key and protected operations require your password. this key expires after 8 hours; locking, changing wallets, or switching networks invalidates it.</p>
       <div class="form-row" id="api-key-row" style="display:none">
         <label for="api-key-value">api key</label>
         <input type="text" id="api-key-value" readonly autocomplete="off" spellcheck="false">
       </div>
       <details>
         <summary>use in scripts</summary>
-        <p>send the key in the HTTP header <strong><em><code>Authorization: Bearer &lt;api key&gt;</code></em></strong>. bearer means the request carries the key, keep it private. when opened through the launch link, the operator key lasts until WebCLI exits.</p>
+        <p>send the key in the HTTP header <strong><em><code>Authorization: Bearer &lt;api key&gt;</code></em></strong>. bearer means the request carries the key, keep it private.</p>
       </details>
       <div class="action-row">
         <button class="action-btn" id="api-key-show" data-action="showApiKey">show</button>
@@ -545,33 +572,56 @@
       </div>
       <div id="api-key-result" role="status"></div>
     </div>
+    <div class="section-title">session unlock</div>
+    <div class="form-area">
+      <p>optional 5 or 15 minute grace window for local FHE decrypt, account rename, and saved tx retry/discard. transaction signing, key export, API key reveal, and settings always require your password.</p>
+      <div class="form-row">
+        <label>status</label>
+        <div id="session-unlock-status" class="mono">off (ask password every time)</div>
+      </div>
+      <div class="session-unlock-picker" role="group" aria-label="session unlock setting" style="max-width:300px">
+        <button type="button" class="session-opt active" data-settings-unlock="0" data-action="doSetSessionUnlock" data-arg="0">off</button>
+        <button type="button" class="session-opt" data-settings-unlock="5" data-action="doSetSessionUnlock" data-arg="5">5 min</button>
+        <button type="button" class="session-opt" data-settings-unlock="15" data-action="doSetSessionUnlock" data-arg="15">15 min</button>
+      </div>
+      <div id="session-unlock-result" role="status"></div>
+    </div>
     <div class="section-title">wallets</div>
     <div class="form-area">
       <div id="wallet-list"><div class="loading">loading...</div></div>
       <div id="wallet-actions"></div>
       <div id="wallet-mgmt-result"></div>
     </div>
-    <div class="section-title">change PIN</div>
+    <div class="section-title">change password (PIN)</div>
     <div class="form-area">
       <form data-nosubmit>
       <input type="text" autocomplete="username" value="octra-wallet" readonly aria-hidden="true" tabindex="-1" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0">
       <div class="form-row">
-        <label>current PIN</label>
-        <input type="password" id="pin-current" maxlength="64" placeholder="••••••••••••" autocomplete="current-password">
+        <label for="pin-current">current password</label>
+        <div class="pwd-wrap">
+          <input type="password" id="pin-current" maxlength="64" placeholder="current password" autocomplete="current-password">
+          <button type="button" class="pwd-toggle" data-action="togglePwd" data-arg="pin-current" aria-pressed="false">show</button>
+        </div>
       </div>
       <div class="form-row">
-        <label>new PIN</label>
-        <input type="password" id="pin-new" maxlength="64" placeholder="••••••••••••" autocomplete="new-password" passwordrules="minlength: 15;">
+        <label for="pin-new">new password</label>
+        <div class="pwd-wrap">
+          <input type="password" id="pin-new" maxlength="64" placeholder="min 8 chars (15+ recommended)" autocomplete="new-password" passwordrules="minlength: 15;">
+          <button type="button" class="pwd-toggle" data-action="togglePwd" data-arg="pin-new" aria-pressed="false">show</button>
+        </div>
       </div>
       <div class="form-row">
-        <label>confirm new PIN</label>
-        <input type="password" id="pin-confirm-new" maxlength="64" placeholder="••••••••••••" autocomplete="new-password" passwordrules="minlength: 15;">
+        <label for="pin-confirm-new">confirm new password</label>
+        <div class="pwd-wrap">
+          <input type="password" id="pin-confirm-new" maxlength="64" placeholder="repeat new password" autocomplete="new-password" passwordrules="minlength: 15;">
+          <button type="button" class="pwd-toggle" data-action="togglePwd" data-arg="pin-confirm-new" aria-pressed="false">show</button>
+        </div>
       </div>
-      <div class="form-row" style="font-size:11px;color:#8C9DB6;line-height:1.4">
-        new PIN must be at least 8 characters. 15 or more recommended; your password manager can generate a strong one.
+      <div class="form-row session-note">
+        new password must be at least 8 characters. 15 or more recommended; your password manager can generate and autofill it.
       </div>
       <div class="action-row">
-        <button type="button" class="action-btn" data-action="doChangePin">change PIN</button>
+        <button type="button" class="action-btn" data-action="doChangePin">change password</button>
       </div>
       </form>
       <div id="pin-change-result"></div>
@@ -589,7 +639,7 @@
 <div class="footer">octra_wallet | 2026 | ver. - 0.06.03-alpha</div>
 
 </div>
-<script src="wallet.js?v=55"></script>
+<script src="wallet.js?v=56"></script>
 </body>
 
 </html>

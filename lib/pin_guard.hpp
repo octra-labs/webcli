@@ -80,7 +80,12 @@ template<class Clock> class PinBudget {
     void finish(bool accepted) {
         std::lock_guard<std::mutex> lock(mutex_);
         active_ = false;
-        if (accepted) return;
+        if (accepted) {
+            failures_ = 0;
+            rounds_ = 0;
+            next_ = {};
+            return;
+        }
         if (++failures_ >= 5) {
             failures_ = 0;
             const unsigned seconds = std::min(900U, 30U << std::min(rounds_, 5U));

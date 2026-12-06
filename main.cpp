@@ -647,18 +647,18 @@ static bool is_allowed_webcli_origin(const std::string& origin, int port) {
 }
 
 static bool webcli_request_allowed(const httplib::Request& req, int port, std::string& reason) {
+    std::string host = req.get_header_value("Host");
+    if (host.empty() || !is_loopback_host(host, port)) {
+        reason = "non-loopback host";
+        return false;
+    }
+
     if (!starts_with(req.path, "/api/")) {
         if (req.method != "GET" && req.method != "HEAD" && req.method != "OPTIONS") {
             reason = "non-GET on non-api path";
             return false;
         }
         return true;
-    }
-
-    std::string host = req.get_header_value("Host");
-    if (!host.empty() && !is_loopback_host(host, port)) {
-        reason = "non-loopback host";
-        return false;
     }
 
     std::string fetch_site = lower_ascii(req.get_header_value("Sec-Fetch-Site"));
@@ -4035,6 +4035,24 @@ static void pin_reply(httplib::Response& res, int status, const std::string& mes
     res.set_content(body.dump(), "application/json");
 }
 
+static bool wallet_expected_session_ok(const json& body, httplib::Response& res) {
+    if (body.contains("expected_wallet") || body.contains("expected_generation")) {
+        if (!body.contains("expected_wallet") || !body["expected_wallet"].is_string()
+            || !body.contains("expected_generation") || !body["expected_generation"].is_string()) {
+            res.status = 400;
+            res.set_content(err_json("expected_wallet and expected_generation must both be strings").dump(), "application/json");
+            return false;
+        }
+        if (body["expected_wallet"].get<std::string>() != g_wallet.addr
+            || body["expected_generation"].get<std::string>() != std::to_string(g_wallet_generation)) {
+            res.status = 409;
+            res.set_content(err_json("wallet session changed; approve the request again").dump(), "application/json");
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool wallet_pin_ok(const json& body, httplib::Response& res) {
     if (!g_wallet_loaded) {
         res.status = 503;
@@ -4057,21 +4075,67 @@ static bool wallet_pin_ok(const json& body, httplib::Response& res) {
         pin_reply(res, 403, "wrong PIN");
         return false;
     }
-    if (body.contains("expected_wallet") || body.contains("expected_generation")) {
-        if (!body.contains("expected_wallet") || !body["expected_wallet"].is_string()
-            || !body.contains("expected_generation") || !body["expected_generation"].is_string()) {
-            res.status = 400;
-            res.set_content(err_json("expected_wallet and expected_generation must both be strings").dump(), "application/json");
-            return false;
-        }
-        if (body["expected_wallet"].get<std::string>() != g_wallet.addr
-            || body["expected_generation"].get<std::string>() != std::to_string(g_wallet_generation)) {
-            res.status = 409;
-            res.set_content(err_json("wallet session changed; approve the request again").dump(), "application/json");
-            return false;
-        }
+    return wallet_expected_session_ok(body, res);
+}
+
+static bool wallet_session_or_pin_ok(const httplib::Request& req, const json& body,
+    httplib::Response& res, const octra::ApiAccess& access) {
+    if (!g_wallet_loaded) {
+        res.status = 503;
+        res.set_content(err_json("no wallet loaded").dump(), "application/json");
+        return false;
+    }
+    const std::string pin = body.value("pin", "");
+    if (pin.empty() && access.session_unlocked(req, g_wallet_loaded, g_wallet.addr, g_wallet_generation)) {
+        return wallet_expected_session_ok(body, res);
+    }
+    return wallet_pin_ok(body, res);
+}
+
+static bool parse_unlock_minutes(const json& body, unsigned& minutes_out, httplib::Response& res) {
+    minutes_out = 0;
+    if (!body.contains("unlock_minutes") || body["unlock_minutes"].is_null()) return true;
+    if (!body["unlock_minutes"].is_number_integer()) {
+        res.status = 400;
+        res.set_content(err_json("unlock_minutes must be 0, 5, or 15").dump(), "application/json");
+        return false;
+    }
+    const int val = body["unlock_minutes"].get<int>();
+    if (!octra::ApiAccess::valid_unlock_minutes(val)) {
+        res.status = 400;
+        res.set_content(err_json("unlock_minutes must be 0, 5, or 15").dump(), "application/json");
+        return false;
+    }
+    minutes_out = static_cast<unsigned>(val);
+    return true;
+}
+
+static bool setup_code_ok(const httplib::Request& req, const json& body,
+    httplib::Response& res, const octra::ApiAccess& access) {
+    if (access.privileged(req)) return true;
+    std::string code = body.value("setup_code", "");
+    octra::WalletWipe<std::string> wipe_code{code};
+    if (code.empty()) {
+        res.status = 403;
+        res.set_content(err_json("setup code from terminal required").dump(), "application/json");
+        return false;
+    }
+    const auto verified = g_pin_attempts.verify([&] { return access.verify_setup_code(code); });
+    if (verified == octra::PinResult::wait) {
+        pin_reply(res, 429, "too many attempts; try again later");
+        return false;
+    }
+    if (verified != octra::PinResult::accepted) {
+        pin_reply(res, 403, "invalid setup code");
+        return false;
     }
     return true;
+}
+
+static void add_session_unlock_fields(json& j, const octra::SessionUnlockInfo& info) {
+    j["session_unlocked"] = info.active;
+    j["session_unlock_remaining"] = info.remaining_seconds;
+    j["session_unlock_ttl"] = info.ttl_seconds;
 }
 
 static std::shared_mutex g_session_lifetime;
@@ -4256,10 +4320,71 @@ int main(int argc, char** argv) {
 
     svr.set_mount_point("/", "static");
 
-    svr.Get("/api/access/key", [&access](const httplib::Request& req, httplib::Response& res) {
+    svr.Get("/api/access/key", [](const httplib::Request&, httplib::Response& res) {
+        res.status = 405;
+        res.set_header("Allow", "POST");
+        res.set_content(err_json("PIN required via POST /api/access/key").dump(), "application/json");
+    });
+
+    svr.Post("/api/access/key", [&access](const httplib::Request& req, httplib::Response& res) {
         std::lock_guard<std::mutex> lock(g_mtx);
         WALLET_GUARD
+        json body;
+        try { body = json::parse(req.body); } catch (...) {
+            res.status = 400;
+            res.set_content(err_json("invalid json").dump(), "application/json");
+            return;
+        }
+        if (!wallet_pin_ok(body, res)) return;
         res.set_content(json({{"key", access.api_key(req)}}).dump(), "application/json");
+    });
+
+    svr.Post("/api/session/unlock", [&access](const httplib::Request& req, httplib::Response& res) {
+        std::lock_guard<std::mutex> lock(g_mtx);
+        WALLET_GUARD
+        if (!access.cookie_authenticated(req)) {
+            res.status = 403;
+            res.set_content(err_json("browser session required").dump(), "application/json");
+            return;
+        }
+        json body;
+        try { body = json::parse(req.body); } catch (...) {
+            res.status = 400;
+            res.set_content(err_json("invalid json").dump(), "application/json");
+            return;
+        }
+        if (!body.contains("minutes") || !body["minutes"].is_number_integer()) {
+            res.status = 400;
+            res.set_content(err_json("minutes must be 0, 5, or 15").dump(), "application/json");
+            return;
+        }
+        const int minutes = body["minutes"].get<int>();
+        if (!octra::ApiAccess::valid_unlock_minutes(minutes)) {
+            res.status = 400;
+            res.set_content(err_json("minutes must be 0, 5, or 15").dump(), "application/json");
+            return;
+        }
+        if (minutes > 0 && !wallet_pin_ok(body, res)) return;
+        const auto info = access.set_session_unlock(req, g_wallet_loaded, g_wallet.addr,
+            g_wallet_generation, static_cast<unsigned>(minutes));
+        json j = {{"ok", true}};
+        add_session_unlock_fields(j, info);
+        res.set_content(j.dump(), "application/json");
+    });
+
+    svr.Post("/api/session/lock", [&access](const httplib::Request& req, httplib::Response& res) {
+        std::lock_guard<std::mutex> lock(g_mtx);
+        WALLET_GUARD
+        if (!access.cookie_authenticated(req)) {
+            res.status = 403;
+            res.set_content(err_json("browser session required").dump(), "application/json");
+            return;
+        }
+        const auto info = access.set_session_unlock(req, g_wallet_loaded, g_wallet.addr,
+            g_wallet_generation, 0);
+        json j = {{"ok", true}};
+        add_session_unlock_fields(j, info);
+        res.set_content(j.dump(), "application/json");
     });
 
     svr.set_exception_handler([](const httplib::Request& req, httplib::Response& res, std::exception_ptr ep) {
@@ -4289,18 +4414,22 @@ int main(int argc, char** argv) {
     svr.Get("/api/wallet/session", [&access](const httplib::Request& req, httplib::Response& res) {
         std::lock_guard<std::mutex> lock(g_mtx);
         json result = {{"address", g_wallet_loaded ? g_wallet.addr : ""},
-            {"generation", std::to_string(g_wallet_generation)},
-            {"local_decrypt_without_pin", g_wallet_loaded && access.browser(req)}};
+            {"generation", std::to_string(g_wallet_generation)}};
+        add_session_unlock_fields(result,
+            access.session_unlock_info(req, g_wallet_loaded, g_wallet.addr, g_wallet_generation));
         res.set_content(result.dump(), "application/json");
     });
 
-    const auto wallet_status = [](const httplib::Request& req, httplib::Response& res) {
+    const auto wallet_status = [&access](const httplib::Request& req, httplib::Response& res) {
         std::lock_guard<std::mutex> lock(g_mtx);
-        const bool entry = req.path == "/api/browser/status";
+        const bool authed = access.allowed(req);
+        httplib::Response scope_probe;
+        const bool scoped_loaded = g_wallet_loaded.load()
+            && access.scope_loaded(req, scope_probe, g_wallet_loaded, g_wallet.addr, g_wallet_generation);
         json j;
-        j["loaded"] = !entry && g_wallet_loaded.load();
+        j["loaded"] = scoped_loaded;
         bool has_leg = octra::has_legacy_wallet();
-        auto all = entry ? octra::load_manifest() : octra::scan_and_merge_oct_files();
+        auto all = authed ? octra::scan_and_merge_oct_files() : octra::load_manifest();
         bool has_any_oct = false;
         json wallets = json::array();
         for (auto& e : all) {
@@ -4316,29 +4445,34 @@ int main(int argc, char** argv) {
         j["needs_pin"] = has_any_oct || has_leg;
         j["needs_create"] = !has_any_oct && !has_leg;
         j["wallets"] = wallets;
-        j["setup_required"] = entry && !has_any_oct;
-        j["pin_entry"] = entry;
+        j["setup_required"] = false;
+        j["setup_code_required"] = !access.privileged(req) && !has_any_oct;
+        j["pin_entry"] = !authed;
+        if (scoped_loaded) {
+            add_session_unlock_fields(j,
+                access.session_unlock_info(req, g_wallet_loaded, g_wallet.addr, g_wallet_generation));
+        } else {
+            add_session_unlock_fields(j, octra::SessionUnlockInfo{});
+        }
         res.set_content(j.dump(), "application/json");
     };
     svr.Get("/api/wallet/status", wallet_status);
     svr.Get("/api/browser/status", wallet_status);
 
-    svr.Post("/api/wallet/unlock", [&check_access](const httplib::Request& req, httplib::Response& res) {
+    svr.Post("/api/wallet/unlock", [&access, &check_access](const httplib::Request& req, httplib::Response& res) {
         PVAC_LIFETIME_WRITE_GUARD
         if (!check_access(req, res)) return;
         std::lock_guard<std::mutex> lock(g_mtx);
-        if (g_wallet_loaded) {
-            res.status = 409;
-            res.set_content(err_json("wallet already unlocked").dump(), "application/json");
-            return;
-        }
         json body;
         try { body = json::parse(req.body); } catch (...) {
             res.status = 400;
             res.set_content(err_json("invalid json").dump(), "application/json");
             return;
         }
+        unsigned unlock_minutes = 0;
+        if (!parse_unlock_minutes(body, unlock_minutes, res)) return;
         std::string pin = body.value("pin", "");
+        octra::WalletWipe<std::string> wipe_pin{pin};
         std::string addr_hint = body.value("addr", "");
         std::string file_hint = body.value("file", "");
         std::string name_hint = body.value("name", "");
@@ -4360,12 +4494,110 @@ int main(int argc, char** argv) {
             unlock_path = file_hint;
         } else if (!addr_hint.empty()) {
             auto entries = octra::load_manifest();
+            bool matched = false;
             for (auto& e : entries) {
-                if (e.addr == addr_hint) { unlock_path = e.file; break; }
+                if (e.addr == addr_hint) { unlock_path = e.file; matched = true; break; }
+            }
+            if (!matched) {
+                res.status = 404;
+                res.set_content(err_json("account not found in manifest").dump(), "application/json");
+                return;
             }
         }
+        const bool migrate = body.value("migrate_legacy", false);
+        if (migrate && g_wallet_loaded) {
+            res.status = 409;
+            res.set_content(err_json("wallet already unlocked").dump(), "application/json");
+            return;
+        }
+        if (migrate && !setup_code_ok(req, body, res, access)) return;
+
+        if (g_wallet_loaded) {
+            const bool same = (addr_hint.empty() && file_hint.empty()) || unlock_path == g_wallet_path;
+            if (same) {
+                const auto verified = g_pin_attempts.verify([&] { return g_pin_session.matches(pin); });
+                if (verified == octra::PinResult::wait) {
+                    pin_reply(res, 429, "PIN attempts delayed");
+                    return;
+                }
+                if (verified != octra::PinResult::accepted) {
+                    pin_reply(res, 403, "wrong PIN");
+                    return;
+                }
+                access.renew(req, res, g_wallet.addr, g_wallet_generation, unlock_minutes);
+                json j;
+                j["address"] = g_wallet.addr;
+                j["public_key"] = g_wallet.pub_b64;
+                j["has_master_seed"] = g_wallet.has_master_seed();
+                j["session_unlocked"] = !access.privileged(req) && unlock_minutes > 0;
+                j["session_unlock_remaining"] = !access.privileged(req) ? unlock_minutes * 60 : 0;
+                j["session_unlock_ttl"] = !access.privileged(req) ? unlock_minutes * 60 : 0;
+                res.set_content(j.dump(), "application/json");
+                return;
+            }
+            octra::Wallet next_wallet;
+            octra::SessionPin next_pin;
+            try {
+                const auto verified = g_pin_attempts.verify([&] {
+                    next_wallet = octra::load_wallet_encrypted(unlock_path, pin);
+                    if (!addr_hint.empty() && next_wallet.addr != addr_hint)
+                        throw std::runtime_error("wallet address differs from selection");
+                    return true;
+                });
+                if (verified == octra::PinResult::wait) {
+                    pin_reply(res, 429, "PIN attempts delayed");
+                    return;
+                }
+                if (verified != octra::PinResult::accepted)
+                    throw std::runtime_error("PIN refused");
+                next_pin.set(pin);
+            } catch (const std::exception& error) {
+                pin_reply(res, 403, error.what());
+                return;
+            }
+            g_wallet_loaded = false;
+            ++g_wallet_generation;
+            close_own_history();
+            history_runtime_clear_all();
+            token_history_runtime_clear_all();
+            clear_enc_bal_cache();
+            g_pvac_ok = false;
+            g_pvac_confirmed = false;
+            g_pvac_foreign = false;
+            g_pvac_pubkey_b64.clear();
+            g_pvac_remote_pubkey_b64.clear();
+            clear_pvac_repair_required();
+            g_pvac.reset();
+            leveldb::DB* old_db = g_txcache.detach();
+            if (old_db) std::thread([old_db]() { delete old_db; }).detach();
+            g_wallet.clear_secrets();
+            g_pin_session.clear();
+            try {
+                g_wallet = next_wallet;
+                g_wallet_path = unlock_path;
+                g_pin_session.exchange(next_pin);
+                init_wallet_subsystems();
+                access.renew(req, res, g_wallet.addr, g_wallet_generation, unlock_minutes);
+            } catch (const std::exception& e) {
+                g_wallet_loaded = false;
+                g_wallet.clear_secrets();
+                g_pin_session.clear();
+                res.status = 403;
+                res.set_content(err_json(e.what()).dump(), "application/json");
+                return;
+            }
+            json j;
+            j["address"] = g_wallet.addr;
+            j["public_key"] = g_wallet.pub_b64;
+            j["has_master_seed"] = g_wallet.has_master_seed();
+            j["session_unlocked"] = !access.privileged(req) && unlock_minutes > 0;
+            j["session_unlock_remaining"] = !access.privileged(req) ? unlock_minutes * 60 : 0;
+            j["session_unlock_ttl"] = !access.privileged(req) ? unlock_minutes * 60 : 0;
+            res.set_content(j.dump(), "application/json");
+            return;
+        }
+
         try {
-            const bool migrate = body.value("migrate_legacy", false);
             if (migrate) {
                 if (!file_hint.empty() || !addr_hint.empty() || !octra::has_legacy_wallet()
                     || !octra::scan_and_merge_oct_files().empty())
@@ -4404,6 +4636,7 @@ int main(int argc, char** argv) {
             } catch (...) {}
             g_pin_session.set(pin);
             init_wallet_subsystems();
+            access.renew(req, res, g_wallet.addr, g_wallet_generation, unlock_minutes);
         } catch (const std::exception& e) {
             g_wallet_loaded = false;
             g_wallet.clear_secrets();
@@ -4415,6 +4648,9 @@ int main(int argc, char** argv) {
         j["address"] = g_wallet.addr;
         j["public_key"] = g_wallet.pub_b64;
         j["has_master_seed"] = g_wallet.has_master_seed();
+        j["session_unlocked"] = !access.privileged(req) && unlock_minutes > 0;
+        j["session_unlock_remaining"] = !access.privileged(req) ? unlock_minutes * 60 : 0;
+        j["session_unlock_ttl"] = !access.privileged(req) ? unlock_minutes * 60 : 0;
         res.set_content(j.dump(), "application/json");
     });
 
@@ -4447,14 +4683,14 @@ int main(int argc, char** argv) {
         g_pin_session.clear();
         g_wallet.pub_b64.clear();
         g_wallet.addr.clear();
-        if (access.scoped(req)) res.set_header("X-Webcli-Session", "signed-out");
+        access.revoke_all(res);
         fprintf(stderr, "wallet locked\n");
         json j;
         j["ok"] = true;
         res.set_content(j.dump(), "application/json");
     });
 
-    svr.Post("/api/wallet/create", [&check_access](const httplib::Request& req, httplib::Response& res) {
+    svr.Post("/api/wallet/create", [&access, &check_access](const httplib::Request& req, httplib::Response& res) {
         PVAC_LIFETIME_WRITE_GUARD
         if (!check_access(req, res)) return;
         std::lock_guard<std::mutex> lock(g_mtx);
@@ -4469,6 +4705,7 @@ int main(int argc, char** argv) {
             res.set_content(err_json("invalid json").dump(), "application/json");
             return;
         }
+        if (!setup_code_ok(req, body, res, access)) return;
         std::string pin = body.value("pin", "");
         {
             std::string verr = octra::validate_pin(pin);
@@ -4504,6 +4741,7 @@ int main(int argc, char** argv) {
             g_pin_session.set(pin);
             fprintf(stderr, "wallet created: %s -> %s\n", g_wallet.addr.c_str(), g_wallet_path.c_str());
             init_wallet_subsystems();
+            access.renew(req, res, g_wallet.addr, g_wallet_generation, 0);
         } catch (const std::exception& e) {
             g_wallet_loaded = false;
             g_wallet.clear_secrets();
@@ -4520,17 +4758,20 @@ int main(int argc, char** argv) {
         res.set_content(j.dump(), "application/json");
     });
 
-    svr.Post("/api/wallet/import", [&check_access](const httplib::Request& req, httplib::Response& res) {
+    svr.Post("/api/wallet/import", [&access, &check_access](const httplib::Request& req, httplib::Response& res) {
         PVAC_LIFETIME_WRITE_GUARD
         if (!check_access(req, res)) return;
         std::unique_lock<std::mutex> lock(g_mtx);
         bool already_loaded = g_wallet_loaded.load();
+        if (already_loaded && !access.scope_loaded(req, res, g_wallet_loaded, g_wallet.addr, g_wallet_generation))
+            return;
         json body;
         try { body = json::parse(req.body); } catch (...) {
             res.status = 400;
             res.set_content(err_json("invalid json").dump(), "application/json");
             return;
         }
+        if (!already_loaded && !setup_code_ok(req, body, res, access)) return;
         std::string priv = body.value("priv", "");
         std::string mnemonic = body.value("mnemonic", "");
         std::string pin = body.value("pin", "");
@@ -4661,6 +4902,7 @@ int main(int argc, char** argv) {
                 g_wallet_path = final_path;
                 g_pin_session.set(pin);
                 init_wallet_subsystems();
+                access.renew(req, res, g_wallet.addr, g_wallet_generation, 0);
             }
             json j;
             j["address"] = imported.addr;
@@ -4737,6 +4979,9 @@ int main(int argc, char** argv) {
             res.set_content(err_json("invalid json").dump(), "application/json");
             return;
         }
+        unsigned unlock_minutes = 0;
+        if (!parse_unlock_minutes(body, unlock_minutes, res)) return;
+        if (req.path == "/api/wallet/switch") unlock_minutes = 0;
         std::string addr = body.value("addr", "");
         const std::string file = body.value("file", "");
         std::string pin = body.value("pin", "");
@@ -4777,9 +5022,13 @@ int main(int argc, char** argv) {
             if (verified != octra::PinResult::accepted)
                 throw std::runtime_error("PIN refused");
             if (same) {
-                access.renew(req, res, g_wallet.addr, g_wallet_generation);
-                res.set_content(json({{"address", g_wallet.addr}, {"public_key", g_wallet.pub_b64},
-                    {"has_master_seed", g_wallet.has_master_seed()}}).dump(), "application/json");
+                access.renew(req, res, g_wallet.addr, g_wallet_generation, unlock_minutes);
+                json same_res = {{"address", g_wallet.addr}, {"public_key", g_wallet.pub_b64},
+                    {"has_master_seed", g_wallet.has_master_seed()},
+                    {"session_unlocked", !access.privileged(req) && unlock_minutes > 0},
+                    {"session_unlock_remaining", !access.privileged(req) ? unlock_minutes * 60 : 0},
+                    {"session_unlock_ttl", !access.privileged(req) ? unlock_minutes * 60 : 0}};
+                res.set_content(same_res.dump(), "application/json");
                 return;
             }
             next_pin.set(pin);
@@ -4814,7 +5063,7 @@ int main(int argc, char** argv) {
             g_pin_session.exchange(next_pin);
             fprintf(stderr, "switched to wallet: %s\n", g_wallet.addr.c_str());
             init_wallet_subsystems();
-            access.renew(req, res, g_wallet.addr, g_wallet_generation);
+            access.renew(req, res, g_wallet.addr, g_wallet_generation, unlock_minutes);
         } catch (const std::exception& e) {
             g_wallet_loaded = false;
             g_wallet.clear_secrets();
@@ -4827,6 +5076,9 @@ int main(int argc, char** argv) {
         j["address"] = g_wallet.addr;
         j["public_key"] = g_wallet.pub_b64;
         j["has_master_seed"] = g_wallet.has_master_seed();
+        j["session_unlocked"] = !access.privileged(req) && unlock_minutes > 0;
+        j["session_unlock_remaining"] = !access.privileged(req) ? unlock_minutes * 60 : 0;
+        j["session_unlock_ttl"] = !access.privileged(req) ? unlock_minutes * 60 : 0;
         res.set_content(j.dump(), "application/json");
     };
     svr.Post("/api/wallet/switch", switch_wallet);
@@ -4886,14 +5138,16 @@ int main(int argc, char** argv) {
         }
     });
 
-    svr.Post("/api/wallet/rename", [](const httplib::Request& req, httplib::Response& res) {
+    svr.Post("/api/wallet/rename", [&access](const httplib::Request& req, httplib::Response& res) {
         std::lock_guard<std::mutex> lock(g_mtx);
+        WALLET_GUARD
         json body;
         try { body = json::parse(req.body); } catch (...) {
             res.status = 400;
             res.set_content(err_json("invalid json").dump(), "application/json");
             return;
         }
+        if (!wallet_session_or_pin_ok(req, body, res, access)) return;
         std::string addr = body.value("addr", "");
         std::string name = body.value("name", "");
         if (addr.empty() || name.empty()) {
@@ -4909,12 +5163,14 @@ int main(int argc, char** argv) {
 
     svr.Delete("/api/wallet/account", [](const httplib::Request& req, httplib::Response& res) {
         std::lock_guard<std::mutex> lock(g_mtx);
+        WALLET_GUARD
         json body;
         try { body = json::parse(req.body); } catch (...) {
             res.status = 400;
             res.set_content(err_json("invalid json").dump(), "application/json");
             return;
         }
+        if (!wallet_pin_ok(body, res)) return;
         std::string addr = body.value("addr", "");
         if (addr.empty()) {
             res.status = 400;
@@ -5680,14 +5936,14 @@ int main(int argc, char** argv) {
         res.set_content(json({{"ok", true}}).dump(), "application/json");
     });
 
-    svr.Post("/api/pvac/upgrade_reject", [](const httplib::Request& req, httplib::Response& res) {
+    svr.Post("/api/pvac/upgrade_reject", [&access](const httplib::Request& req, httplib::Response& res) {
         WALLET_GUARD
         PVAC_LIFETIME_GUARD
         json body;
         try { body = json::parse(req.body); } catch (...) { body = json::object(); }
         {
             std::lock_guard<std::mutex> lock(g_mtx);
-            if (!wallet_pin_ok(body, res)) return;
+            if (!wallet_session_or_pin_ok(req, body, res, access)) return;
         }
         const std::string tx_hash = body.value("tx_hash", "");
         if (finish_pvac_upgrade(wallet_read(&req), tx_hash, "rejected").empty()) {
@@ -6781,7 +7037,7 @@ int main(int argc, char** argv) {
         res.set_content(j.dump(), "application/json");
     });
 
-    const auto saved_action = [](const httplib::Request& req, httplib::Response& res) {
+    const auto saved_action = [&access](const httplib::Request& req, httplib::Response& res) {
         WALLET_GUARD
         const auto body = json::parse(req.body);
         const auto hash = body.value("hash", "");
@@ -6795,7 +7051,7 @@ int main(int argc, char** argv) {
             std::lock_guard<std::mutex> lock(g_mtx);
             if (!g_wallet_loaded) throw octra::RpcStateError("wallet locked");
             if (!wallet_http_session(req, res)) return;
-            if (!wallet_pin_ok(body, res)) return;
+            if (!wallet_session_or_pin_ok(req, body, res, access)) return;
             addr = g_wallet.addr;
             url = g_wallet.rpc_url;
             generation = g_wallet_generation;
@@ -7770,7 +8026,7 @@ int main(int argc, char** argv) {
         }
         {
             std::lock_guard<std::mutex> lock(g_mtx);
-            if ((body.contains("pin") || !access.browser(req)) && !wallet_pin_ok(body, res)) return;
+            if (!wallet_session_or_pin_ok(req, body, res, access)) return;
         }
         std::string b64 = body["ciphertext"].get<std::string>();
         auto raw = octra::base64_decode(b64);
@@ -11257,10 +11513,12 @@ int main(int argc, char** argv) {
     printf("octra_wallet listening on http://127.0.0.1:%d\n", port);
     printf("event = api_access code = %s\n", access.token().c_str());
     printf("API key = %s\n", access.token().c_str());
-    const auto browser_url = access.browser_url(port);
+    printf("Setup code = %s (only for first setup or locked recovery)\n",
+        access.setup_code_display().c_str());
+    const auto browser_url = octra::ApiAccess::browser_url(port);
     printf("Open wallet = %s\n", browser_url.c_str());
     fflush(stdout);
     if (octra::browser_requested() && !octra::open_browser(browser_url))
-        fprintf(stderr, "event = browser_open status = refused reason = use_terminal_link\n");
+        fprintf(stderr, "event = browser_open status = refused reason = open_url_manually\n");
     return svr.listen_after_bind() ? 0 : 1;
 }

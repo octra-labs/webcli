@@ -81,12 +81,13 @@ open `http://127.0.0.1:8420` in your browser
 
 ## launch
 
-0. after opening the web interface in your browser, import your private key or create a new one directly in the modal window
+0. open `http://127.0.0.1:8420` directly in your browser (the wallet opens it automatically). for first-time setup or locked password recovery, enter the `Setup code` printed in your terminal
 1. choose a wallet password (PIN) containing 8-64 characters
 2. your encrypted wallet file is stored in `data/wallet.oct`
-3. the PIN is required on every wallet action
+3. browser auth uses an `HttpOnly; SameSite=Strict` session cookie rotated on switch, password change, or network change and cleared on lock
+4. transaction signing, key export, API key reveal, and settings always require your password; you can optionally enable a 5 or 15 minute unlocked session for local FHE decrypt, account rename, and saved tx retry/discard
 
-PIN shorter than 15 characters must include a letter, a digit, and a special character, you can use a password manager to generate and store it for convenience
+password shorter than 15 characters must include a letter, a digit, and a special character; password managers are supported for generating and autofilling it
 
 we adhere to a policy of completely eliminating third-party software where possible, we have zero tolerance for vendor dependencies, we only included well-known libs and point implementations in the build, the rest was completely written from scratch by hand to avoid the use of third-party code for security reasons
 

@@ -16,8 +16,10 @@ const requestPin = (title, message) => new Promise((resolve, reject) => {
   const detail = document.createElement('p');
   const group = document.createElement('div');
   const label = document.createElement('label');
+  const user = document.createElement('input');
   const row = document.createElement('div');
   const input = document.createElement('input');
+  const toggle = document.createElement('button');
   const buttons = document.createElement('div');
   const cancel = document.createElement('button');
   const confirm = document.createElement('button');
@@ -36,15 +38,38 @@ const requestPin = (title, message) => new Promise((resolve, reject) => {
   detail.style.whiteSpace = 'pre-wrap';
   detail.style.textTransform = 'none';
   detail.textContent = message;
+  user.type = 'text';
+  user.autocomplete = 'username';
+  user.value = 'octra-wallet';
+  user.readOnly = true;
+  user.tabIndex = -1;
+  user.setAttribute('aria-hidden', 'true');
+  user.style.cssText = 'position:absolute;left:-9999px;width:1px;height:1px;opacity:0';
   group.className = 'input-group';
   label.htmlFor = 'sign-pin';
-  label.textContent = 'PIN';
+  label.textContent = 'password (PIN)';
   row.className = 'input-row';
+  row.style.display = 'flex';
+  row.style.alignItems = 'stretch';
   input.id = 'sign-pin';
   input.type = 'password';
-  input.autocomplete = 'off';
+  input.autocomplete = 'current-password';
+  input.placeholder = 'wallet password';
   input.required = true;
   input.style.minWidth = '0';
+  input.style.flex = '1';
+  input.style.letterSpacing = '0.4px';
+  toggle.type = 'button';
+  toggle.textContent = 'show';
+  toggle.setAttribute('aria-pressed', 'false');
+  toggle.style.cssText = 'flex:0 0 auto;padding:0 10px;border:1px solid #C0C6D0;border-left:none;background:#E5E9EF;color:#3B567F;font-size:11px;font-weight:600;cursor:pointer';
+  toggle.addEventListener('click', () => {
+    const reveal = input.type === 'password';
+    input.type = reveal ? 'text' : 'password';
+    toggle.textContent = reveal ? 'hide' : 'show';
+    toggle.setAttribute('aria-pressed', reveal ? 'true' : 'false');
+    input.focus();
+  });
   buttons.className = 'modal-btns';
   cancel.className = 'btn-cancel';
   cancel.type = 'button';
@@ -56,6 +81,7 @@ const requestPin = (title, message) => new Promise((resolve, reject) => {
   const close = value => {
     if (closed) return;
     closed = true;
+    input.type = 'password';
     input.value = '';
     document.removeEventListener('keydown', keydown, true);
     window.removeEventListener('pagehide', leave);
@@ -70,9 +96,9 @@ const requestPin = (title, message) => new Promise((resolve, reject) => {
       event.stopPropagation();
       close(null);
     } else if (event.key === 'Tab') {
-      const fields = [input, cancel, confirm];
+      const fields = [input, toggle, cancel, confirm];
       const current = fields.indexOf(document.activeElement);
-      const next = current < 0 ? 0 : (current + (event.shiftKey ? 2 : 1)) % 3;
+      const next = current < 0 ? 0 : (current + (event.shiftKey ? fields.length - 1 : 1)) % fields.length;
       event.preventDefault();
       fields[next].focus();
     }
@@ -88,10 +114,10 @@ const requestPin = (title, message) => new Promise((resolve, reject) => {
   });
   document.addEventListener('keydown', keydown, true);
   window.addEventListener('pagehide', leave);
-  row.append(input);
+  row.append(input, toggle);
   group.append(label, row);
   buttons.append(cancel, confirm);
-  box.append(heading, detail, group, buttons);
+  box.append(user, heading, detail, group, buttons);
   overlay.append(box);
   document.body.append(overlay);
   input.focus();

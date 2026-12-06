@@ -304,9 +304,10 @@ const circlePin = (title, message, secret = true) => queueCircleDialog(() => new
   if (circlePromptOpen) { resolve(''); return }
   circlePromptOpen = true
   const overlay = document.createElement('div')
-  const box = document.createElement('div')
+  const box = document.createElement('form')
   const titleNode = document.createElement('div')
   const messageNode = document.createElement('div')
+  const inputWrap = document.createElement('div')
   const input = document.createElement('input')
   const buttons = document.createElement('div')
   const cancelButton = document.createElement('button')
@@ -314,14 +315,18 @@ const circlePin = (title, message, secret = true) => queueCircleDialog(() => new
 
   overlay.className = 'modal-overlay'
   box.className = 'modal-box'
+  box.setAttribute('role', 'dialog')
+  box.setAttribute('aria-modal', 'true')
   titleNode.className = 'modal-title'
   messageNode.className = 'modal-message'
   buttons.className = 'modal-buttons'
   cancelButton.className = 'modal-btn'
+  cancelButton.type = 'button'
   confirmButton.className = 'modal-btn modal-btn-primary'
+  confirmButton.type = 'submit'
   input.type = secret ? 'password' : 'text'
-  input.autocomplete = 'off'
-  if (!secret) input.placeholder = '0'
+  input.autocomplete = secret ? 'current-password' : 'off'
+  input.placeholder = secret ? 'wallet password' : '0'
   input.className = 'input-field'
 
   titleNode.textContent = title
@@ -334,34 +339,70 @@ const circlePin = (title, message, secret = true) => queueCircleDialog(() => new
   confirmButton.textContent = secret ? 'sign' : 'continue'
 
   let settled = false
+  const onKeydown = (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      close('')
+    }
+  }
   const close = (value) => {
     if (settled) return
     settled = true
     circlePromptOpen = false
     cancelCirclePrompt = null
+    if (secret) input.type = 'password'
     input.value = ''
+    document.removeEventListener('keydown', onKeydown, true)
     overlay.remove()
     resolve(value)
   }
   cancelCirclePrompt = () => close('')
 
   cancelButton.addEventListener('click', () => close(''))
-  confirmButton.addEventListener('click', () => close(input.value))
-  input.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' && !event.repeat) {
-      close(input.value)
-    }
+  box.addEventListener('submit', (event) => {
+    event.preventDefault()
+    close(input.value)
   })
   overlay.addEventListener('click', (event) => {
     if (event.target === overlay) {
       close('')
     }
   })
+  document.addEventListener('keydown', onKeydown, true)
+
+  if (secret) {
+    const user = document.createElement('input')
+    user.type = 'text'
+    user.autocomplete = 'username'
+    user.value = 'octra-wallet'
+    user.readOnly = true
+    user.tabIndex = -1
+    user.setAttribute('aria-hidden', 'true')
+    user.style.cssText = 'position:absolute;left:-9999px;width:1px;height:1px;opacity:0'
+    box.append(user)
+
+    inputWrap.className = 'pwd-wrap'
+    const toggle = document.createElement('button')
+    toggle.type = 'button'
+    toggle.className = 'pwd-toggle'
+    toggle.textContent = 'show'
+    toggle.setAttribute('aria-pressed', 'false')
+    toggle.addEventListener('click', () => {
+      const reveal = input.type === 'password'
+      input.type = reveal ? 'text' : 'password'
+      toggle.textContent = reveal ? 'hide' : 'show'
+      toggle.setAttribute('aria-pressed', reveal ? 'true' : 'false')
+      input.focus()
+    })
+    inputWrap.append(input, toggle)
+  } else {
+    inputWrap.append(input)
+  }
 
   buttons.append(cancelButton, confirmButton)
   box.append(titleNode, messageNode)
   if (paramsStart >= 0) box.append(paramsNode)
-  box.append(input, buttons)
+  box.append(inputWrap, buttons)
   overlay.append(box)
   document.body.append(overlay)
   input.focus()

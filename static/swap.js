@@ -117,7 +117,7 @@ async function checkWallet() {
       _refreshId = setInterval(loadAll, 10000);
       return;
     }
-    if (st.has_encrypted || st.has_legacy) {
+    if (st.needs_pin || st.has_encrypted || st.has_legacy) {
       $('unlock-view').style.display = 'block';
       $('swap-view').style.display = 'none';
       return;
@@ -429,15 +429,28 @@ async function doSellSwap(humanAmount) {
   ]);
 }
 
-$('pin-input').addEventListener('keydown', function(e) {
-  if (e.key === 'Enter') doUnlock();
+function togglePin(arg, btn) {
+  var inp = $('pin-input');
+  if (!inp) return;
+  var reveal = inp.type === 'password';
+  inp.type = reveal ? 'text' : 'password';
+  if (btn) {
+    btn.textContent = reveal ? 'hide' : 'show';
+    btn.setAttribute('aria-pressed', reveal ? 'true' : 'false');
+  }
+  inp.focus();
+}
+
+$('swap-unlock-form').addEventListener('submit', function(e) {
+  e.preventDefault();
+  doUnlock();
 });
 
 pinWatch(() => _swapPending);
 checkWallet();
 
 (function() {
-  var actions = { doUnlock, setDir, onInputChange, setMax, doSwap, cancelSwap, confirmSwap };
+  var actions = { doUnlock, togglePin, setDir, onInputChange, setMax, doSwap, cancelSwap, confirmSwap };
   function run(e, attr) {
     var el = e.target.closest('[' + attr + ']');
     if (!el) return;

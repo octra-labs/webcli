@@ -26,10 +26,11 @@ inline bool session_required(const httplib::Request& request) {
     return path.rfind("/api/circle/", 0) == 0 || path.rfind("/api/program/", 0) == 0
         || path.rfind("/api/fhe/", 0) == 0 || path.rfind("/api/stealth/", 0) == 0
         || path.rfind("/api/pvac/", 0) == 0 || path.rfind("/api/tx/", 0) == 0
+        || path.rfind("/api/session/", 0) == 0
         || path == "/api/send" || path == "/api/key_switch" || path == "/api/encrypt"
         || path == "/api/decrypt" || path == "/api/token/transfer"
         || path == "/api/contract/deploy" || path == "/api/contract/call"
-        || path == "/api/keys/private";
+        || path == "/api/keys/private" || path == "/api/access/key";
 }
 
 class SessionServer : public httplib::Server {

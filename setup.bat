@@ -102,6 +102,6 @@ echo   octra_wallet.exe
 echo.
 echo program_cli = webcli.exe --help
 echo.
-echo the wallet opens your browser; otherwise use its printed Open wallet link
+echo the wallet opens http://127.0.0.1:8420 in your browser (use the printed Setup code for first-time setup)
 echo.
 pause

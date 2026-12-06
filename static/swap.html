@@ -4,7 +4,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<script src="/api_access.js"></script>
+<script src="/api_access.js?v=2"></script>
 <script src="/amount_units.js"></script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -73,10 +73,12 @@ body{font-family:Tahoma,arial,sans-serif;background:#F0F2F5;color:#2B3A52;min-he
 .progress-steps .step.fail{color:#E57373}
 .unlock-screen{padding:40px 20px;text-align:center}
 .unlock-screen p{color:#8C9DB6;margin-bottom:14px;font-size:12px}
-.unlock-screen input{width:200px;padding:10px;font-size:16px;text-align:center;border:1px solid #C0C6D0;letter-spacing:8px;font-family:monospace;outline:none}
+.unlock-screen .pwd-row{display:flex;max-width:280px;margin:0 auto}
+.unlock-screen input{flex:1;min-width:0;padding:8px 10px;font-size:13px;text-align:left;border:1px solid #C0C6D0;letter-spacing:0.4px;font-family:monospace;outline:none}
+.unlock-screen .pwd-toggle{padding:0 10px;border:1px solid #C0C6D0;border-left:none;background:#E5E9EF;color:#3B567F;font-size:11px;font-weight:600;cursor:pointer;margin:0;display:inline-block}
 .unlock-screen input:focus{border-color:#3B567F}
-.unlock-screen button{display:block;margin:14px auto 0;padding:10px 28px;font-size:12px;background:#3B567F;color:#fff;border:none;cursor:pointer;font-family:Tahoma,arial,sans-serif;letter-spacing:0.5px}
-.unlock-screen button:hover{background:#2B4060}
+.unlock-screen .unlock-submit{display:block;margin:14px auto 0;padding:10px 28px;font-size:12px;background:#3B567F;color:#fff;border:none;cursor:pointer;font-family:Tahoma,arial,sans-serif;letter-spacing:0.5px}
+.unlock-screen .unlock-submit:hover{background:#2B4060}
 .pool-info{padding:8px 20px;font-size:11px;color:#8C9DB6;border-top:1px solid #E5E9EF;text-align:center;font-family:monospace}
 @media(max-width:500px){body{padding:0;align-items:stretch}.swap-wrap{border:none;min-height:100vh}}
 
@@ -92,8 +94,14 @@ tr:hover td { background: #F6F7F9; }
   <div id="unlock-view" class="unlock-screen" style="display:none">
     <h1 style="margin-bottom:8px;font-size:16px">OCT swap</h1>
     <p>unlock your wallet to continue</p>
-    <input type="password" id="pin-input" placeholder="PIN" autocomplete="off">
-    <button data-action="doUnlock">unlock</button>
+    <form id="swap-unlock-form">
+      <input type="text" autocomplete="username" value="octra-wallet" readonly aria-hidden="true" tabindex="-1" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0">
+      <div class="pwd-row">
+        <input type="password" id="pin-input" placeholder="wallet password" autocomplete="current-password">
+        <button type="button" class="pwd-toggle" data-action="togglePin" aria-pressed="false">show</button>
+      </div>
+      <button type="submit" class="unlock-submit">unlock</button>
+    </form>
     <div id="unlock-err" class="status-msg"></div>
   </div>
   <div id="swap-view" style="display:none">
@@ -160,7 +168,7 @@ tr:hover td { background: #F6F7F9; }
     </div>
   </div>
 </div>
-<script src="pin.js?v=2"></script>
-<script src="swap.js?v=5"></script>
+<script src="pin.js?v=3"></script>
+<script src="swap.js?v=6"></script>
 </body>
 </html>
