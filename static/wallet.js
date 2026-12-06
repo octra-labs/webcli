@@ -1522,8 +1522,15 @@ const walletApproval = async () => {
     _networkReloadPending = true;
     throw new Error('wallet session changed; page reloads');
   }
-  return Object.freeze({address, generation,
-    local_decrypt_without_pin: session.local_decrypt_without_pin === true});
+  const sessionState = Object.freeze({
+    address,
+    generation,
+    session_unlocked: session.session_unlocked === true,
+    session_unlock_remaining: Number(session.session_unlock_remaining) || 0,
+    session_unlock_ttl: Number(session.session_unlock_ttl) || 0
+  });
+  syncSessionUnlock(sessionState);
+  return sessionState;
 };
 
 async function api(method, path, body, session) {
@@ -2089,10 +2096,17 @@ async function retrySavedTx(hash) {
   setPrivateOpBusy(true);
   try {
     const session = await walletApproval();
-    const pin = await modalPrompt('retry saved transaction',
-      'enter PIN to resend the same signed transaction without a new nonce', { pin: true, btnText: 'retry' });
-    if (!pin || _historyEpoch !== epoch) return;
-    await api('POST', '/tx/retry', { hash: hash, pin: pin }, session);
+    let pin = '';
+    if (session.session_unlocked) {
+      const ok = await ideConfirm('retry saved transaction',
+        'resend the same signed transaction without a new nonce?');
+      if (!ok || _historyEpoch !== epoch) return;
+    } else {
+      pin = await modalPrompt('retry saved transaction',
+        'enter password to resend the same signed transaction without a new nonce', { pin: true, btnText: 'retry' });
+      if (!pin || _historyEpoch !== epoch) return;
+    }
+    await api('POST', '/tx/retry', { hash: hash, ...(pin ? { pin: pin } : {}) }, session);
     if (_historyEpoch !== epoch) return;
     invalidateCurrentAddressState();
     await showTx(hash);
@@ -2110,10 +2124,17 @@ async function discardSavedTx(hash) {
   setPrivateOpBusy(true);
   try {
     const session = await walletApproval();
-    const pin = await modalPrompt('discard saved transaction',
-      'only transactions known not to have been accepted can be discarded', { pin: true, btnText: 'discard' });
-    if (!pin || _historyEpoch !== epoch) return;
-    await api('POST', '/tx/discard', { hash: hash, pin: pin }, session);
+    let pin = '';
+    if (session.session_unlocked) {
+      const ok = await ideConfirm('discard saved transaction',
+        'only transactions known not to have been accepted can be discarded. continue?');
+      if (!ok || _historyEpoch !== epoch) return;
+    } else {
+      pin = await modalPrompt('discard saved transaction',
+        'only transactions known not to have been accepted can be discarded', { pin: true, btnText: 'discard' });
+      if (!pin || _historyEpoch !== epoch) return;
+    }
+    await api('POST', '/tx/discard', { hash: hash, ...(pin ? { pin: pin } : {}) }, session);
     if (_historyEpoch !== epoch) return;
     invalidateCurrentAddressState();
     await showTx(hash);
@@ -3819,12 +3840,12 @@ async function tryFheDecrypt(val) {
   if (typeof val !== 'string' || val.length < 100) return null;
   try {
     const session = await walletApproval();
-    const pin = await modalPrompt(
+    const pin = session.session_unlocked === true ? '' : await modalPrompt(
       'decrypt program output',
-      'enter PIN to decrypt this ciphertext',
+      'enter password to decrypt this ciphertext',
       { pin: true, btnText: 'decrypt' });
-    if (!pin) return null;
-    const res = await api('POST', '/fhe/decrypt', {ciphertext: val, pin: pin}, session);
+    if (!pin && session.session_unlocked !== true) return null;
+    const res = await api('POST', '/fhe/decrypt', {ciphertext: val, ...(pin ? {pin} : {})}, session);
     return fheDecodedValue(res);
   } catch (e) {
     return null;
@@ -3917,11 +3938,11 @@ async function doFheDecrypt() {
   fheBusy(true);
   try {
     const session = await walletApproval();
-    const pin = session.local_decrypt_without_pin === true ? '' : await modalPrompt(
+    const pin = session.session_unlocked === true ? '' : await modalPrompt(
       'decrypt ciphertext',
-      'enter PIN to decrypt this ciphertext',
+      'enter password to decrypt this ciphertext',
       { pin: true, btnText: 'decrypt' });
-    if (!pin && session.local_decrypt_without_pin !== true) return;
+    if (!pin && session.session_unlocked !== true) return;
     showResult('fhe-result', true, 'decrypting locally...');
     const res = await api('POST', '/fhe/decrypt', {ciphertext: ct, ...(pin ? {pin} : {})}, session);
     showResult('fhe-result', true, 'decrypted value: <span class="mono">' + escapeHtml(fheDecodedValue(res)) + '</span>');
@@ -4340,7 +4361,13 @@ const showApiKey = async () => {
   const read = ++_apiKeyRead;
   $('api-key-show').disabled = true;
   try {
-    const result = await api('GET', '/access/key');
+    const session = await walletApproval();
+    const pin = await modalPrompt(
+      'show api key',
+      'enter password to reveal your 8-hour scoped API key',
+      { pin: true, btnText: 'show' });
+    if (!pin || read !== _apiKeyRead) return;
+    const result = await api('POST', '/access/key', { pin: pin }, session);
     if (read !== _apiKeyRead) return;
     if (typeof result.key !== 'string' || !/^[0-9a-f]{64}$/.test(result.key))
       throw new Error('invalid API key response');
@@ -4374,6 +4401,10 @@ async function loadSettings() {
     $('settings-rpc').value = w.rpc_url || 'https://devnet.octrascan.io/rpc';
     $('settings-explorer').value = w.explorer_url || 'https://octrascan.io';
     $('settings-bridge-signer').value = w.bridge_signer_url || 'https://relayer-002838819188.octra.network';
+  } catch (e) {}
+  try {
+    const sess = await api('GET', '/wallet/session');
+    syncSessionUnlock(sess);
   } catch (e) {}
   loadAccountList();
 }
@@ -4452,13 +4483,15 @@ function modalPrompt(title, label, opts) {
     $('modal-result').innerHTML = '';
     if (opts.pin) {
       $('modal-pin').style.display = 'block';
+      const su = $('modal-session-unlock');
+      if (su) su.style.display = 'none';
       const lbl = $('modal-pin-label');
-      if (lbl) lbl.textContent = 'PIN';
+      if (lbl) lbl.textContent = 'password';
       const terms = $('modal-pin-terms');
       if (terms) terms.textContent = label;
       $('modal-pin-input').value = '';
       $('pin-back-btn').style.display = '';
-      var unlockBtn = $('modal-pin').querySelector('.action-btn');
+      var unlockBtn = $('pin-unlock-btn');
       if (unlockBtn) unlockBtn.textContent = _modalPromptBtnText;
       renderPinWait();
       $('modal-pin-input').focus();
@@ -4515,6 +4548,7 @@ async function doSwitchAccount(addr) {
   try {
     await api('POST', '/wallet/switch', { addr: addr, pin: pin });
     resetApiKey(true);
+    syncSessionUnlock({ session_unlocked: false, session_unlock_remaining: 0, session_unlock_ttl: 0 });
     showResult('wallet-mgmt-result', true, 'switched account');
     ['send-result','enc-result','dec-result','fhe-result','ct-compile-result','ct-deploy-result','ct-call-result','ct-info-result','ct-verify-result','tok-transfer-result','settings-result'].forEach(function(id) { clearResult(id); });
     var sl = $('stealth-log'); if (sl) sl.remove();
@@ -4548,6 +4582,7 @@ const changeWalletPin = async (cur, np) => {
   const reply = await api('POST', '/wallet/change-pin', { current_pin: cur, new_pin: np,
     expected_wallet: _walletAddr, expected_generation: _walletGeneration });
   if (reply && reply.generation) _walletGeneration = String(reply.generation);
+  syncSessionUnlock({ session_unlocked: false, session_unlock_remaining: 0, session_unlock_ttl: 0 });
 };
 
 async function doChangePinForWallet(addr) {
@@ -4575,7 +4610,11 @@ async function doRenameAccount(addr, currentName) {
   if (!name || !name.trim()) return;
   clearResult('wallet-mgmt-result');
   try {
-    await api('POST', '/wallet/rename', { addr: addr, name: name.trim() });
+    const session = await walletApproval();
+    const pin = session.session_unlocked === true ? '' : await modalPrompt(
+      'rename account', 'enter password to rename account', { pin: true, btnText: 'rename' });
+    if (!pin && session.session_unlocked !== true) return;
+    await api('POST', '/wallet/rename', { addr: addr, name: name.trim(), ...(pin ? { pin: pin } : {}) });
     showResult('wallet-mgmt-result', true, 'renamed');
     loadAccountList();
   } catch (e) {
@@ -4651,6 +4690,7 @@ async function doSaveSettings() {
     if (settingsChanged) notifyNetworkChanged();
     if (resp && resp.cache_cleared) {
       resetApiKey(true);
+      syncSessionUnlock({ session_unlocked: false, session_unlock_remaining: 0, session_unlock_ttl: 0 });
       clearAllAddressRuntime();
       resetClaimState();
       dropAllPersistedRuntime();
@@ -4707,6 +4747,127 @@ let _pinBusy = false;
 let _pinUntil = 0;
 let _pinTimer = null;
 let _pinEntry = false;
+let _setupCodeRequired = false;
+let _unlockMinutes = 0;
+let _sessionUnlocked = false;
+let _sessionUnlockUntil = 0;
+let _sessionUnlockTtl = 0;
+let _sessionTickTimer = null;
+
+const togglePwd = (inputId, btn) => {
+  const input = $(inputId);
+  if (!input) return;
+  const reveal = input.type === 'password';
+  input.type = reveal ? 'text' : 'password';
+  if (btn) {
+    btn.textContent = reveal ? 'hide' : 'show';
+    btn.setAttribute('aria-pressed', reveal ? 'true' : 'false');
+  }
+  input.focus();
+};
+
+const resetPwdVisibility = () => {
+  document.querySelectorAll('.pwd-toggle').forEach(btn => {
+    const id = btn.getAttribute('data-arg');
+    const input = id ? $(id) : null;
+    if (input) input.type = 'password';
+    btn.textContent = 'show';
+    btn.setAttribute('aria-pressed', 'false');
+  });
+};
+
+const formatUnlockRemaining = secs => {
+  const s = Math.max(0, Math.ceil(secs));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return m > 0 ? m + 'm ' + String(r).padStart(2, '0') + 's' : r + 's';
+};
+
+const renderSessionUnlockUi = () => {
+  clearTimeout(_sessionTickTimer);
+  _sessionTickTimer = null;
+  const remaining = _sessionUnlocked ? Math.max(0, (_sessionUnlockUntil - performance.now()) / 1000) : 0;
+  if (_sessionUnlocked && remaining <= 0) {
+    _sessionUnlocked = false;
+    _sessionUnlockUntil = 0;
+    _sessionUnlockTtl = 0;
+  }
+  const hdrBtn = $('hdr-session');
+  if (hdrBtn) {
+    if (_sessionUnlocked && _walletAddr) {
+      hdrBtn.style.display = '';
+      hdrBtn.textContent = 'session ' + formatUnlockRemaining(remaining) + ' | lock';
+    } else {
+      hdrBtn.style.display = 'none';
+      hdrBtn.textContent = '';
+    }
+  }
+  const stEl = $('session-unlock-status');
+  if (stEl) {
+    stEl.textContent = _sessionUnlocked
+      ? 'unlocked (' + formatUnlockRemaining(remaining) + ' left)'
+      : 'off (ask password every time)';
+  }
+  const activeMin = _sessionUnlocked ? Math.round(_sessionUnlockTtl / 60) : 0;
+  document.querySelectorAll('[data-settings-unlock]').forEach(btn => {
+    btn.classList.toggle('active', Number(btn.getAttribute('data-settings-unlock')) === activeMin);
+  });
+  if (_sessionUnlocked && remaining > 0) {
+    _sessionTickTimer = setTimeout(renderSessionUnlockUi, 1000);
+  }
+};
+
+const syncSessionUnlock = data => {
+  if (!data || typeof data !== 'object') return;
+  const active = data.session_unlocked === true && Number(data.session_unlock_remaining) > 0;
+  _sessionUnlocked = active;
+  _sessionUnlockUntil = active ? performance.now() + Number(data.session_unlock_remaining) * 1000 : 0;
+  _sessionUnlockTtl = active ? (Number(data.session_unlock_ttl) || Number(data.session_unlock_remaining)) : 0;
+  renderSessionUnlockUi();
+};
+
+const selectUnlockMinutes = arg => {
+  const m = Number(arg);
+  _unlockMinutes = (m === 5 || m === 15) ? m : 0;
+  document.querySelectorAll('[data-unlock-min]').forEach(btn => {
+    btn.classList.toggle('active', Number(btn.getAttribute('data-unlock-min')) === _unlockMinutes);
+  });
+};
+
+const doSetSessionUnlock = async arg => {
+  const minutes = Number(arg);
+  if (![0, 5, 15].includes(minutes)) return;
+  clearResult('session-unlock-result');
+  try {
+    const session = await walletApproval();
+    if (minutes === 0) {
+      const res = await api('POST', '/session/lock', {}, session);
+      syncSessionUnlock(res);
+      showResult('session-unlock-result', true, 'session unlock turned off');
+      return;
+    }
+    const pin = await modalPrompt(
+      'enable session unlock (' + minutes + ' min)',
+      'enter password to unlock local FHE decrypt, account rename, and saved tx retry/discard for ' + minutes + ' minutes.\nsigning, key export, API key reveal, and settings still require password.',
+      { pin: true, btnText: 'enable' });
+    if (!pin) return;
+    const res = await api('POST', '/session/unlock', { minutes: minutes, pin: pin }, session);
+    syncSessionUnlock(res);
+    showResult('session-unlock-result', true, 'session unlocked for ' + minutes + ' min');
+  } catch (e) {
+    showResult('session-unlock-result', false, e.message);
+  }
+};
+
+const doLockSession = async () => {
+  try {
+    const session = await walletApproval();
+    const res = await api('POST', '/session/lock', {}, session);
+    syncSessionUnlock(res);
+  } catch (_) {
+    syncSessionUnlock({ session_unlocked: false, session_unlock_remaining: 0, session_unlock_ttl: 0 });
+  }
+};
 
 const renderPinWait = () => {
   clearTimeout(_pinTimer);
@@ -4723,10 +4884,11 @@ const renderPinWait = () => {
 };
 
 const clearPinFields = () => {
-  ['modal-pin-input', 'modal-pin-new', 'modal-pin-confirm'].forEach(id => {
+  ['modal-pin-input', 'modal-pin-new', 'modal-pin-confirm', 'modal-setup-code'].forEach(id => {
     const field = $(id);
     if (field) field.value = '';
   });
+  resetPwdVisibility();
 };
 
 function hideAllModalPanels() {
@@ -4741,9 +4903,13 @@ function hideAllModalPanels() {
   $('modal-result').innerHTML = '';
   $('pin-recover-btn').style.display = 'none';
   $('import-recovery').style.display = 'none';
+  const su = $('modal-session-unlock');
+  if (su) su.style.display = 'none';
+  const sc = $('setup-code-row');
+  if (sc) sc.style.display = 'none';
   clearPinFields();
   const lbl = $('modal-pin-label');
-  if (lbl) lbl.textContent = 'enter PIN to unlock';
+  if (lbl) lbl.textContent = 'enter password to unlock';
   const terms = $('modal-pin-terms');
   if (terms) terms.textContent = '';
 }
@@ -4752,6 +4918,10 @@ function showPinEntry(showBack) {
   hideAllModalPanels();
   $('modal-pin').style.display = 'block';
   $('modal-pin-input').value = '';
+  $('pin-unlock-btn').textContent = 'unlock';
+  const su = $('modal-session-unlock');
+  if (su) su.style.display = '';
+  selectUnlockMinutes(_unlockMinutes);
   $('pin-recover-btn').style.display = _selectedUnlockAddr || _selectedUnlockFile ? '' : 'none';
   var backBtn = $('pin-back-btn');
   if (backBtn) backBtn.style.display = showBack ? '' : 'none';
@@ -4765,7 +4935,11 @@ function showPinSetup(action) {
   $('modal-pin-setup').style.display = 'block';
   $('modal-pin-new').value = '';
   $('modal-pin-confirm').value = '';
-  $('modal-pin-new').focus();
+  const needCode = (!_importFromSettings && _setupCodeRequired) || action === 'recover' || (!_walletAddr && (action === 'create' || action === 'import' || action === 'migrate'));
+  const sc = $('setup-code-row');
+  if (sc) sc.style.display = needCode ? '' : 'none';
+  if (needCode && $('modal-setup-code')) $('modal-setup-code').focus();
+  else $('modal-pin-new').focus();
 }
 
 function modalShowImport() {
@@ -4777,16 +4951,12 @@ function modalShowImport() {
 
 const modalRecover = () => {
   if (_pinBusy) return;
-  if (_pinEntry) {
-    $('modal-result').textContent = 'to recover access, open the wallet link from the webcli terminal. your seed phrase or private key is still required.';
-    return;
-  }
   if (!_selectedUnlockAddr && !_selectedUnlockFile) return;
   _recoveryAddress = _selectedUnlockAddr || '';
   _pendingPriv = '';
   _pendingMnemonic = '';
   hideAllModalPanels();
-  $('modal-sub').textContent = 'recover access with your seed phrase or private key';
+  $('modal-sub').textContent = 'recover access with your seed phrase or private key + terminal setup code';
   $('modal-import').style.display = 'block';
   $('import-recovery').style.display = _selectedUnlockAddr ? 'none' : 'block';
   $('import-recovery-address').value = _recoveryAddress;
@@ -4932,10 +5102,11 @@ async function modalUnlock() {
   renderPinWait();
   $('modal-result').innerHTML = '';
   try {
-    const unlockBody = { pin: pin };
+    const unlockBody = { pin: pin, unlock_minutes: _unlockMinutes };
     if (_selectedUnlockAddr) unlockBody.addr = _selectedUnlockAddr;
     if (_selectedUnlockFile) unlockBody.file = _selectedUnlockFile;
-    await api('POST', '/wallet/unlock', unlockBody);
+    const unlockResp = await api('POST', '/wallet/unlock', unlockBody);
+    syncSessionUnlock(unlockResp);
     _selectedUnlockAddr = '';
     _selectedUnlockFile = '';
     clearPinFields();
@@ -4957,20 +5128,31 @@ async function modalUnlock() {
 async function modalFinishSetup() {
   const pin = $('modal-pin-new').value;
   const confirm = $('modal-pin-confirm').value;
+  const setupRow = $('setup-code-row');
+  const needSetupCode = setupRow && setupRow.style.display !== 'none';
+  const setupCode = needSetupCode && $('modal-setup-code') ? $('modal-setup-code').value.trim() : '';
+  if (needSetupCode && !setupCode) {
+    $('modal-result').innerHTML = '<div class="result-msg result-error">setup code from terminal required</div>';
+    if ($('modal-setup-code')) $('modal-setup-code').focus();
+    return;
+  }
   const pinErr = validatePin(pin);
   if (pinErr) {
     $('modal-result').innerHTML = '<div class="result-msg result-error">' + pinErr + '</div>';
     return;
   }
   if (pin !== confirm) {
-    $('modal-result').innerHTML = '<div class="result-msg result-error">PINs do not match</div>';
+    $('modal-result').innerHTML = '<div class="result-msg result-error">passwords do not match</div>';
     $('modal-pin-confirm').value = '';
     return;
   }
   $('modal-result').innerHTML = '<div class="loading">processing...</div>';
   try {
     if (_pendingAction === 'create') {
-      const resp = await api('POST', '/wallet/create', { pin: pin });
+      const createBody = { pin: pin };
+      if (setupCode) createBody.setup_code = setupCode;
+      const resp = await api('POST', '/wallet/create', createBody);
+      _setupCodeRequired = false;
       if (resp.mnemonic) {
         hideAllModalPanels();
         $('modal-sub').textContent = 'your seed phrase';
@@ -4980,6 +5162,7 @@ async function modalFinishSetup() {
       }
     } else if (_pendingAction === 'import' || _pendingAction === 'recover') {
       const importBody = { pin: pin };
+      if (setupCode) importBody.setup_code = setupCode;
       if (_pendingAction === 'recover') {
         if (!/^oct[1-9A-HJ-NP-Za-km-z]{44}$/.test(_recoveryAddress)) {
           throw new Error('select a wallet to recover');
@@ -4989,13 +5172,15 @@ async function modalFinishSetup() {
       }
       if (_pendingMnemonic) {
         importBody.mnemonic = _pendingMnemonic;
-        _pendingMnemonic = '';
       } else {
         importBody.priv = _pendingPriv;
-        _pendingPriv = '';
       }
       const resp = await api('POST', '/wallet/import', importBody);
+      _pendingMnemonic = '';
+      _pendingPriv = '';
       _recoveryAddress = null;
+      _importFromSettings = false;
+      _setupCodeRequired = false;
       if (resp.switched === false) {
         clearPinFields();
         $('modal-overlay').style.display = 'none';
@@ -5004,7 +5189,10 @@ async function modalFinishSetup() {
         return;
       }
     } else if (_pendingAction === 'migrate') {
-      await api('POST', '/wallet/unlock', { pin: pin, migrate_legacy: true });
+      const migrateBody = { pin: pin, migrate_legacy: true };
+      if (setupCode) migrateBody.setup_code = setupCode;
+      await api('POST', '/wallet/unlock', migrateBody);
+      _setupCodeRequired = false;
     }
     clearPinFields();
     $('modal-overlay').style.display = 'none';
@@ -5092,6 +5280,7 @@ async function doLogout() {
   _walletAddr = '';
   _walletGeneration = '';
   _walletNetwork = '';
+  syncSessionUnlock({ session_unlocked: false, session_unlock_remaining: 0, session_unlock_ttl: 0 });
   resetClaimState();
   _cachedBal = null;
   _encryptedBalanceRaw = 0;
@@ -5179,10 +5368,6 @@ function pickWallet(el) {
 }
 
 function showImportOptions() {
-  if (_pinEntry) {
-    $('modal-sub').textContent = 'unlock a wallet first to add another, or open the wallet link from the webcli terminal for setup.';
-    return;
-  }
   hideAllModalPanels();
   $('modal-sub').textContent = 'add wallet';
   $('modal-btns').style.display = 'flex';
@@ -5194,20 +5379,15 @@ async function init() {
   try {
     const st = await api('GET', '/wallet/status');
     _pinEntry = Boolean(st.pin_entry);
-    if (st.setup_required) {
-      $('modal-sub').textContent = 'first setup: open the wallet link from the webcli terminal to create or import a wallet. after setup, use this address and your pin.';
-      $('modal-btns').style.display = 'none';
-      $('wallet-back-btn').style.display = 'none';
-      $('modal-overlay').style.display = 'flex';
-      return;
-    }
+    _setupCodeRequired = Boolean(st.setup_code_required);
+    syncSessionUnlock(st);
     if (st.loaded) {
       await loadWalletInfo();
       startRefreshTimer();
       return;
     }
     if (st.has_legacy) {
-      $('modal-sub').textContent = 'migrating wallet - set a PIN';
+      $('modal-sub').textContent = 'migrating wallet - set a password';
       showPinSetup('migrate');
       $('modal-overlay').style.display = 'flex';
       return;
@@ -5223,7 +5403,7 @@ async function init() {
     if (wallets.length === 1 && wallets[0].addr) {
       _selectedUnlockAddr = wallets[0].addr;
       _selectedUnlockFile = '';
-      $('modal-sub').textContent = 'enter PIN to unlock';
+      $('modal-sub').textContent = 'enter password to unlock';
       showPinEntry();
       $('modal-overlay').style.display = 'flex';
       return;
@@ -5234,17 +5414,26 @@ async function init() {
   }
 }
 
-$('modal-pin-input').addEventListener('keydown', function(e) {
-  if (e.key === 'Enter') modalUnlock();
+$('modal-pin-form').addEventListener('submit', function(e) {
+  e.preventDefault();
+  modalUnlock();
 });
-$('modal-pin-confirm').addEventListener('keydown', function(e) {
-  if (e.key === 'Enter') modalFinishSetup();
+$('modal-pin-setup-form').addEventListener('submit', function(e) {
+  e.preventDefault();
+  modalFinishSetup();
+});
+document.addEventListener('keydown', function(e) {
+  if (e.key === 'Escape' && $('modal-overlay').style.display === 'flex' && _modalPromptResolve) {
+    e.preventDefault();
+    modalBackFromPin();
+  }
 });
 
 function wireDelegation() {
   var actions = {
     modalShowImport, modalRecover, modalCreate, modalDoImport, modalBack, modalMnemonicDone,
     modalUnlock, modalBackFromPin, modalFinishSetup, doLogout, doKeySwitch,
+    togglePwd, selectUnlockMinutes, doSetSessionUnlock, doLockSession,
     doSend, doEncrypt, doDecrypt, doStealthSend, doStealthScan, doTokenTransfer,
     closeTokenTransfer, onLangChange, editorUpdateWithLiveCompile, doCompile,
     loadTemplate, doPreviewDeploy, doDeploy, doContractCall, doContractView,

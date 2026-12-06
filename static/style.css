@@ -1171,13 +1171,92 @@ td {
   margin-right: 4px;
 }
 
-#modal-pin input,
-#modal-pin-setup input {
-  text-align: center;
-  letter-spacing: 8px;
-  font-size: 16px;
+#modal-pin input[type="password"],
+#modal-pin input[type="text"],
+#modal-pin-setup input[type="password"],
+#modal-pin-setup input[type="text"] {
+  text-align: left;
+  letter-spacing: 0.4px;
+  font-size: 13px;
   font-family: 'SF Mono', 'Consolas', 'Monaco', monospace;
-  padding: 8px;
+  padding: 8px 10px;
+}
+
+.pwd-wrap {
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+  width: 100%;
+}
+
+.pwd-wrap input {
+  flex: 1;
+  min-width: 0;
+}
+
+.pwd-toggle {
+  flex: 0 0 auto;
+  padding: 0 10px;
+  border: 1px solid #C0C6D0;
+  border-left: none;
+  background: #E5E9EF;
+  color: #3B567F;
+  font-family: Tahoma, arial, sans-serif;
+  font-size: 11px;
+  font-weight: bold;
+  letter-spacing: 0.5px;
+  text-transform: lowercase;
+  cursor: pointer;
+}
+
+.pwd-toggle:hover {
+  background: #D0D7E2;
+}
+
+.session-unlock-row {
+  margin: 10px 0 6px;
+}
+
+.session-unlock-picker {
+  display: flex;
+  gap: 0;
+  margin-top: 4px;
+}
+
+.session-opt {
+  flex: 1;
+  padding: 6px 8px;
+  border: 1px solid #C0C6D0;
+  border-right: none;
+  background: #F6F7F9;
+  color: #3B567F;
+  font-family: Tahoma, arial, sans-serif;
+  font-size: 11px;
+  font-weight: bold;
+  letter-spacing: 0.5px;
+  text-transform: lowercase;
+  cursor: pointer;
+}
+
+.session-opt:last-child {
+  border-right: 1px solid #C0C6D0;
+}
+
+.session-opt.active {
+  background: #3B567F;
+  color: #FFFFFF;
+  border-color: #3B567F;
+}
+
+.session-opt:not(.active):hover {
+  background: #E5E9EF;
+}
+
+.session-note {
+  margin-top: 5px;
+  font-size: 11px;
+  color: #516E9A;
+  line-height: 1.4;
 }
 
 .balance-strip {
